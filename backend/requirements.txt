@@ -1,0 +1,12 @@
+flask
+flask-cors
+pandas
+numpy
+scikit-learn
+tensorflow
+shap
+matplotlib
+seaborn
+pymongo
+flask-bcrypt
+flask-jwt-extended

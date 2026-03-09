@@ -1,0 +1,38 @@
+version: '3.8'
+
+services:
+  mongodb:
+    image: mongo:latest
+    container_name: tax_guard_mongodb
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    restart: always
+
+  backend:
+    build: ./backend
+    container_name: tax_guard_backend
+    ports:
+      - "5000:5000"
+    environment:
+      - MONGO_URI=mongodb://mongodb:27017/tax_evasion_db
+    depends_on:
+      - mongodb
+    volumes:
+      - ./backend/datasets:/app/datasets # Keep dataset persisted across container restarts or mapped to local
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    container_name: tax_guard_frontend
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_BASE=http://localhost:5000/api
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  mongodb_data:
