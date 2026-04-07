@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import { motion } from 'framer-motion';
 import {
     LayoutDashboard,
     BarChart3,
@@ -21,8 +22,20 @@ import {
     Settings,
     HelpCircle,
     X,
-    Sparkles
+    Sparkles,
+    Lock,
+    Eye,
+    EyeOff,
+    MessageCircle,
+    Send,
+    Bot,
+    Network,
+    Phone,
+    PhoneCall,
+    MapPin
 } from 'lucide-react';
+import ForceGraph2D from 'react-force-graph-2d';
+import { io } from 'socket.io-client';
 import {
     BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
     LineChart, Line, PieChart, Pie, Cell, AreaChart, Area
@@ -37,6 +50,8 @@ const App = () => {
     const [stats, setStats] = useState(null);
     const [investigations, setInvestigations] = useState([]);
     const [activities, setActivities] = useState([]);
+    const [networkData, setNetworkData] = useState({ nodes: [], links: [] });
+    const [alertCount, setAlertCount] = useState(0);
     const [loading, setLoading] = useState(true);
     const [prediction, setPrediction] = useState(null);
     const [analysisLoading, setAnalysisLoading] = useState(false);
@@ -46,6 +61,7 @@ const App = () => {
     const [showPersonalization, setShowPersonalization] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
     const [showHelp, setShowHelp] = useState(false);
+    const [showContactModal, setShowContactModal] = useState(false);
     const [selectedPlan, setSelectedPlan] = useState(null);
     const [paymentStatus, setPaymentStatus] = useState('idle'); // 'idle' | 'processing' | 'success'
     const [planType, setPlanType] = useState('personal'); // 'personal' | 'business'
@@ -62,6 +78,14 @@ const App = () => {
         dataControls: true
     });
     const [activeSettingsTab, setActiveSettingsTab] = useState('general');
+
+    useEffect(() => {
+        if (settingsData.theme === 'dark') {
+            document.documentElement.classList.add('dark-theme');
+        } else {
+            document.documentElement.classList.remove('dark-theme');
+        }
+    }, [settingsData.theme]);
 
     const [loginUsername, setLoginUsername] = useState('');
     const [loginPassword, setLoginPassword] = useState('');
@@ -90,6 +114,8 @@ const App = () => {
     const [explanation, setExplanation] = useState(null);
     const [selectedCase, setSelectedCase] = useState(null);
     const [showModal, setShowModal] = useState(false);
+    const [jurisdictions, setJurisdictions] = useState([]);
+    const [selectedJurisdiction, setSelectedJurisdiction] = useState('global');
     const [modalLoading, setModalLoading] = useState(false);
     const [modalError, setModalError] = useState(null);
 
@@ -232,6 +258,18 @@ const App = () => {
                 setGlobalImportance(globalImpRes.data);
             } catch (err) { console.error("Global Importance fetch failed:", err); }
 
+            // 5. Jurisdictions
+            try {
+                const jurRes = await axios.get(`${API_BASE}/jurisdictions`);
+                setJurisdictions(jurRes.data);
+            } catch (err) { console.error("Jurisdictions fetch failed:", err); }
+
+            // 6. Network Graph Data
+            try {
+                const netRes = await axios.get(`${API_BASE}/network`);
+                setNetworkData(netRes.data);
+            } catch (err) { console.error("Network fetch failed:", err); }
+
             setLoading(false);
         } catch (error) {
             console.error("Critical error fetching data:", error);
@@ -241,6 +279,42 @@ const App = () => {
 
     useEffect(() => {
         fetchData();
+    }, []);
+
+    // ========== REAL-TIME ANOMALY ALERTS (WEBSOCKETS) ==========
+    useEffect(() => {
+        // API_BASE is typically 'http://localhost:5000/api', we want 'http://localhost:5000'
+        const socketUrl = API_BASE.replace('/api', '');
+        const socket = io(socketUrl, {
+            transports: ['websocket', 'polling']
+        });
+
+        socket.on('connect', () => {
+            console.log('Connected to real-time risk alert stream');
+        });
+
+        socket.on('anomaly_alert', (data) => {
+            console.log("ALERT RECEIVED:", data);
+            setAlertCount(prev => prev + 1);
+            
+            toast.error(
+                <div style={{ padding: '0.25rem' }}>
+                    <strong>🚨 LIVE ANOMALY DETECTED</strong>
+                    <div style={{ fontSize: '0.85rem', marginTop: '0.25rem' }}>
+                        Entity: <strong>{data.entity}</strong><br/>
+                        Risk: {data.risk_score.toFixed(1)}% ({data.severity})
+                    </div>
+                </div>, 
+                { autoClose: 6000, theme: "dark" }
+            );
+            
+            // Re-fetch dashboard data to show the new case immediately
+            fetchData();
+        });
+
+        return () => {
+            socket.disconnect();
+        };
     }, []);
 
     const handleInputChange = (e) => {
@@ -253,9 +327,10 @@ const App = () => {
         setPrediction(null);
         setExplanation(null);
         try {
+            const analyzeData = { ...formData, jurisdiction: selectedJurisdiction };
             const [predRes, explRes] = await Promise.all([
-                axios.post(`${API_BASE}/predict`, formData),
-                axios.post(`${API_BASE}/explain`, formData)
+                axios.post(`${API_BASE}/predict`, analyzeData),
+                axios.post(`${API_BASE}/explain`, analyzeData)
             ]);
             setPrediction(predRes.data);
             setExplanation(explRes.data);
@@ -421,6 +496,45 @@ const App = () => {
                                         : "Case verified. No immediate compliance flags detected at this time."}
                                 </p>
                             </div>
+
+                            <div style={{ marginTop: '1.5rem', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+                                <button className="btn btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+                                    onClick={async () => {
+                                        try {
+                                            const res = await axios.get(`${API_BASE}/report/${selectedCase.company_id}`, { responseType: 'blob' });
+                                            const url = window.URL.createObjectURL(new Blob([res.data]));
+                                            const a = document.createElement('a');
+                                            a.href = url;
+                                            a.download = `TaxGuard_Report_Entity_${selectedCase.company_id}.pdf`;
+                                            a.click();
+                                            window.URL.revokeObjectURL(url);
+                                            toast.success("PDF Report downloaded!");
+                                        } catch (err) {
+                                            toast.error("Failed to generate PDF report");
+                                        }
+                                    }}>
+                                    <FileText size={16} /> Download PDF Report
+                                </button>
+                                {selectedCase.prediction.ensemble_score > 60 && (
+                                    <button
+                                        id="contact-it-dept-btn"
+                                        className="btn"
+                                        style={{
+                                            display: 'flex', alignItems: 'center', gap: '0.5rem',
+                                            background: 'linear-gradient(135deg, #dc2626, #991b1b)',
+                                            color: 'white', border: 'none', borderRadius: '0.5rem',
+                                            padding: '0.6rem 1.2rem', fontWeight: 600, cursor: 'pointer',
+                                            boxShadow: '0 4px 15px rgba(220,38,38,0.4)',
+                                            transition: 'all 0.2s ease'
+                                        }}
+                                        onMouseEnter={e => e.currentTarget.style.transform = 'translateY(-2px)'}
+                                        onMouseLeave={e => e.currentTarget.style.transform = 'translateY(0)'}
+                                        onClick={() => setShowContactModal(true)}
+                                    >
+                                        <PhoneCall size={16} /> Contact Income Tax Dept.
+                                    </button>
+                                )}
+                            </div>
                         </div>
                     ) : (
                         <div style={{ textAlign: 'center', padding: '3rem' }}>
@@ -432,74 +546,346 @@ const App = () => {
         );
     };
 
-    const LoginPage = () => {
+    // ========== INCOME TAX DEPARTMENT CONTACT MODAL ==========
+    const ContactITDeptModal = () => {
+        if (!showContactModal) return null;
+
+        const contacts = [
+            {
+                label: 'e-Filing & CPC Helpline',
+                number: '1800-103-0025',
+                telNumber: 'tel:+911800-103-0025',
+                desc: 'Income tax e-filing, portal access, returns & online complaints',
+                icon: <PhoneCall size={18} />,
+                accent: '#22d3ee',
+                bg: 'rgba(34,211,238,0.1)',
+                border: 'rgba(34,211,238,0.3)'
+            },
+            {
+                label: 'e-Filing Helpdesk (Alt)',
+                number: '1800-419-0025',
+                telNumber: 'tel:+911800-419-0025',
+                desc: 'Alternate toll-free line for e-filing support',
+                icon: <Phone size={18} />,
+                accent: '#a78bfa',
+                bg: 'rgba(167,139,250,0.1)',
+                border: 'rgba(167,139,250,0.3)'
+            },
+            {
+                label: 'TDS / TRACES Helpline',
+                number: '1800-103-0344',
+                telNumber: 'tel:+911800-103-0344',
+                desc: 'Form 16, Form 26AS, TDS certificates & compliance',
+                icon: <Phone size={18} />,
+                accent: '#fbbf24',
+                bg: 'rgba(251,191,36,0.1)',
+                border: 'rgba(251,191,36,0.3)'
+            },
+            {
+                label: 'Refund & Rectification',
+                number: '1800-103-4455',
+                telNumber: 'tel:+911800-103-4455',
+                desc: 'CPC Bangalore — refund status, rectification requests',
+                icon: <Phone size={18} />,
+                accent: '#fb7185',
+                bg: 'rgba(251,113,133,0.1)',
+                border: 'rgba(251,113,133,0.3)'
+            },
+            {
+                label: 'AIS / TIS Compliance',
+                number: '1800-103-4215',
+                telNumber: 'tel:+911800-103-4215',
+                desc: 'Annual Information Statement & Taxpayer Information',
+                icon: <ShieldAlert size={18} />,
+                accent: '#34d399',
+                bg: 'rgba(52,211,153,0.1)',
+                border: 'rgba(52,211,153,0.3)'
+            }
+        ];
+
         return (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', background: '#f8fafc' }}>
-                <div className="card" style={{ width: '100%', maxWidth: '400px', padding: '2rem' }}>
-                    <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
-                        <ShieldAlert size={48} color="var(--primary)" style={{ margin: '0 auto 1rem' }} />
-                        <h2 style={{ fontSize: '1.5rem', fontWeight: 800 }}>Tax Guard AI</h2>
-                        <p style={{ color: 'var(--text-muted)' }}>Secure Analyst Portal</p>
+            <div
+                className="modal-overlay"
+                onClick={() => setShowContactModal(false)}
+                style={{ zIndex: 9999 }}
+            >
+                <div
+                    className="modal-content"
+                    onClick={e => e.stopPropagation()}
+                    style={{
+                        maxWidth: '580px', padding: '2rem',
+                        background: '#0f172a',
+                        border: '1px solid rgba(148,163,184,0.15)',
+                        boxShadow: '0 25px 60px rgba(0,0,0,0.6), 0 0 40px rgba(34,211,238,0.08)'
+                    }}
+                >
+                    <button className="modal-close" onClick={() => setShowContactModal(false)} style={{ color: '#94a3b8' }}>&times;</button>
+
+                    {/* Header */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginBottom: '1rem' }}>
+                        <div style={{
+                            width: '50px', height: '50px', borderRadius: '14px',
+                            background: 'linear-gradient(135deg, #06b6d4, #3b82f6)',
+                            display: 'flex', alignItems: 'center', justifyContent: 'center',
+                            boxShadow: '0 4px 20px rgba(6,182,212,0.35)', flexShrink: 0
+                        }}>
+                            <PhoneCall size={24} color="white" />
+                        </div>
+                        <div>
+                            <h2 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800, color: '#f1f5f9' }}>Income Tax Department</h2>
+                            <p style={{ margin: 0, fontSize: '0.8rem', color: '#64748b' }}>India — Official Helpline Numbers (Verified)</p>
+                        </div>
                     </div>
-                    {authError && (
-                        <div style={{ background: '#fee2e2', color: '#991b1b', padding: '0.75rem', borderRadius: '0.5rem', marginBottom: '1.5rem', fontSize: '0.875rem' }}>
-                            {authError}
-                        </div>
-                    )}
-                    <form onSubmit={(e) => handleLogin(e, loginUsername, loginPassword)}>
-                        <div className="form-group">
-                            <label>Username</label>
-                            <input type="text" value={loginUsername} onChange={e => setLoginUsername(e.target.value)} required />
-                        </div>
-                        <div className="form-group" style={{ marginBottom: '1.5rem' }}>
-                            <label>Password</label>
-                            <input type="password" value={loginPassword} onChange={e => setLoginPassword(e.target.value)} required />
-                        </div>
-                        <button type="submit" className="btn btn-primary" style={{ width: '100%', justifyContent: 'center' }} disabled={authLoading}>
-                            {authLoading ? <Loader2 className="animate-spin" size={20} /> : 'Sign In'}
-                        </button>
-                    </form>
-                    <div style={{ marginTop: '1.5rem', textAlign: 'center', fontSize: '0.875rem' }}>
-                        <span style={{ color: 'var(--text-muted)' }}>New analyst? </span>
-                        <a href="#" onClick={() => { setAuthMode('register'); setAuthError(null); }} style={{ color: 'var(--primary)', fontWeight: 600 }}>Create account</a>
+
+                    {/* Alert banner */}
+                    <div style={{
+                        background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: '0.6rem',
+                        padding: '0.65rem 1rem', marginBottom: '1.25rem',
+                        display: 'flex', alignItems: 'center', gap: '0.65rem'
+                    }}>
+                        <AlertTriangle size={16} color="#f87171" style={{ flexShrink: 0 }} />
+                        <p style={{ margin: 0, fontSize: '0.75rem', color: '#fca5a5', fontWeight: 500 }}>
+                            HIGH RISK ENTITY DETECTED — Reporting to the Income Tax Department is recommended.
+                        </p>
+                    </div>
+
+                    {/* Contact cards */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginBottom: '1.25rem' }}>
+                        {contacts.map((c, idx) => (
+                            <a
+                                key={idx}
+                                href={c.telNumber}
+                                style={{
+                                    textDecoration: 'none',
+                                    background: c.bg,
+                                    border: `1px solid ${c.border}`,
+                                    borderRadius: '0.75rem', padding: '0.85rem 1rem',
+                                    display: 'flex', alignItems: 'center', gap: '0.85rem',
+                                    transition: 'all 0.2s ease', cursor: 'pointer'
+                                }}
+                                onMouseEnter={e => {
+                                    e.currentTarget.style.background = c.bg.replace('0.1', '0.2');
+                                    e.currentTarget.style.transform = 'translateX(4px)';
+                                    e.currentTarget.style.boxShadow = `0 4px 20px ${c.accent}22`;
+                                }}
+                                onMouseLeave={e => {
+                                    e.currentTarget.style.background = c.bg;
+                                    e.currentTarget.style.transform = 'translateX(0)';
+                                    e.currentTarget.style.boxShadow = 'none';
+                                }}
+                            >
+                                <div style={{
+                                    width: '36px', height: '36px', borderRadius: '10px', flexShrink: 0,
+                                    background: `${c.accent}22`,
+                                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                    color: c.accent
+                                }}>
+                                    {c.icon}
+                                </div>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#e2e8f0', marginBottom: '0.1rem' }}>{c.label}</div>
+                                    <div style={{ fontSize: '0.7rem', color: '#64748b' }}>{c.desc}</div>
+                                </div>
+                                <div style={{
+                                    display: 'flex', alignItems: 'center', gap: '0.35rem',
+                                    color: c.accent, fontWeight: 700, fontSize: '0.82rem',
+                                    whiteSpace: 'nowrap', flexShrink: 0
+                                }}>
+                                    <Phone size={13} />
+                                    {c.number}
+                                </div>
+                            </a>
+                        ))}
+                    </div>
+
+                    {/* Direct call CTA */}
+                    <a
+                        href="tel:+911800-103-0025"
+                        style={{
+                            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem',
+                            width: '100%', padding: '0.75rem',
+                            background: 'linear-gradient(135deg, #06b6d4, #3b82f6)',
+                            color: 'white', border: 'none', borderRadius: '0.6rem',
+                            fontWeight: 700, fontSize: '0.9rem', cursor: 'pointer',
+                            textDecoration: 'none',
+                            boxShadow: '0 4px 20px rgba(6,182,212,0.3)',
+                            transition: 'all 0.2s ease', marginBottom: '1rem'
+                        }}
+                        onMouseEnter={e => e.currentTarget.style.transform = 'translateY(-2px)'}
+                        onMouseLeave={e => e.currentTarget.style.transform = 'translateY(0)'}
+                    >
+                        <PhoneCall size={18} /> Call Primary Helpline Now
+                    </a>
+
+                    {/* Footer note */}
+                    <div style={{
+                        display: 'flex', alignItems: 'center', gap: '0.5rem',
+                        padding: '0.65rem 0.75rem', background: 'rgba(148,163,184,0.06)', borderRadius: '0.5rem',
+                        border: '1px solid rgba(148,163,184,0.1)'
+                    }}>
+                        <MapPin size={14} color="#64748b" />
+                        <p style={{ margin: 0, fontSize: '0.72rem', color: '#64748b' }}>
+                            Find nearest IT office at <a href="https://www.incometax.gov.in/iec/foportal/" target="_blank" rel="noreferrer" style={{ color: '#22d3ee', fontWeight: 600 }}>incometax.gov.in</a>
+                        </p>
                     </div>
                 </div>
             </div>
         );
     };
 
+    const [showLoginPassword, setShowLoginPassword] = useState(false);
+    const [showRegPassword, setShowRegPassword] = useState(false);
+
+    const AuthHeroLeft = () => (
+        <motion.div
+            className="auth-left"
+            initial={{ opacity: 0, x: -60 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.8, ease: 'easeOut' }}
+        >
+            <div className="auth-left-content">
+                <div className="auth-logo">
+                    <ShieldAlert size={44} />
+                    <span>TAX GUARD AI</span>
+                </div>
+                <h1 className="auth-hero-title">Intelligent Tax<br />Evasion Detection</h1>
+                <p className="auth-hero-subtitle">AI-powered forensic analysis protecting revenue integrity with ensemble machine learning and explainable intelligence.</p>
+                <div className="auth-features">
+                    {[
+                        { icon: <ShieldAlert size={20} />, text: 'Real-time threat scoring with ensemble AI models' },
+                        { icon: <BarChart3 size={20} />, text: 'Explainable AI insights for every investigation' },
+                        { icon: <Activity size={20} />, text: 'Continuous monitoring of financial anomalies' },
+                        { icon: <Sparkles size={20} />, text: 'Neural network + AdaBoost hybrid detection' }
+                    ].map((feature, idx) => (
+                        <motion.div
+                            key={idx}
+                            className="auth-feature-item"
+                            initial={{ opacity: 0, y: 20 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ delay: 0.4 + idx * 0.15, duration: 0.5 }}
+                        >
+                            <div className="auth-feature-icon">{feature.icon}</div>
+                            <span>{feature.text}</span>
+                        </motion.div>
+                    ))}
+                </div>
+            </div>
+            <div className="auth-left-footer">
+                <span>© 2026 Tax Guard AI — Secure Analyst Portal</span>
+            </div>
+        </motion.div>
+    );
+
+    const LoginPage = () => {
+        return (
+            <div className="auth-page">
+                {AuthHeroLeft()}
+                <motion.div
+                    className="auth-right"
+                    initial={{ opacity: 0, x: 60 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={{ duration: 0.8, ease: 'easeOut', delay: 0.2 }}
+                >
+                    <div className="auth-card">
+                        <div className="auth-card-accent"></div>
+                        <div className="auth-card-header">
+                            <div className="auth-card-icon">
+                                <Lock size={24} />
+                            </div>
+                            <h2>Welcome Back</h2>
+                            <p>Sign in to your analyst dashboard</p>
+                        </div>
+                        {authError && (
+                            <div className="auth-error">
+                                <AlertTriangle size={16} />
+                                {authError}
+                            </div>
+                        )}
+                        <form onSubmit={(e) => handleLogin(e, loginUsername, loginPassword)}>
+                            <div className="auth-form-group">
+                                <label>Username</label>
+                                <div className="auth-input-wrapper">
+                                    <User size={18} className="auth-input-icon" />
+                                    <input type="text" placeholder="Enter your username" value={loginUsername} onChange={e => setLoginUsername(e.target.value)} required />
+                                </div>
+                            </div>
+                            <div className="auth-form-group">
+                                <label>Password</label>
+                                <div className="auth-input-wrapper">
+                                    <Lock size={18} className="auth-input-icon" />
+                                    <input type={showLoginPassword ? 'text' : 'password'} placeholder="Enter your password" value={loginPassword} onChange={e => setLoginPassword(e.target.value)} required />
+                                    <button type="button" className="auth-eye-btn" onClick={() => setShowLoginPassword(!showLoginPassword)}>
+                                        {showLoginPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                                    </button>
+                                </div>
+                            </div>
+                            <button type="submit" className="auth-submit-btn" disabled={authLoading}>
+                                {authLoading ? <Loader2 className="animate-spin" size={20} /> : 'Sign In'}
+                            </button>
+                        </form>
+                        <div className="auth-switch">
+                            <span>New analyst?</span>
+                            <a href="#" onClick={(e) => { e.preventDefault(); setAuthMode('register'); setAuthError(null); }}>Create account</a>
+                        </div>
+                    </div>
+                </motion.div>
+            </div>
+        );
+    };
+
     const RegisterPage = () => {
         return (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', background: '#f8fafc' }}>
-                <div className="card" style={{ width: '100%', maxWidth: '400px', padding: '2rem' }}>
-                    <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
-                        <User size={48} color="var(--primary)" style={{ margin: '0 auto 1rem' }} />
-                        <h2 style={{ fontSize: '1.5rem', fontWeight: 800 }}>Join the Force</h2>
-                        <p style={{ color: 'var(--text-muted)' }}>Create Analyst Access</p>
+            <div className="auth-page">
+                {AuthHeroLeft()}
+                <motion.div
+                    className="auth-right"
+                    initial={{ opacity: 0, x: 60 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={{ duration: 0.8, ease: 'easeOut', delay: 0.2 }}
+                >
+                    <div className="auth-card">
+                        <div className="auth-card-accent"></div>
+                        <div className="auth-card-header">
+                            <div className="auth-card-icon register">
+                                <User size={24} />
+                            </div>
+                            <h2>Join the Force</h2>
+                            <p>Create your analyst access</p>
+                        </div>
+                        {authError && (
+                            <div className="auth-error">
+                                <AlertTriangle size={16} />
+                                {authError}
+                            </div>
+                        )}
+                        <form onSubmit={(e) => handleRegister(e, regUsername, regPassword)}>
+                            <div className="auth-form-group">
+                                <label>Choose Username</label>
+                                <div className="auth-input-wrapper">
+                                    <User size={18} className="auth-input-icon" />
+                                    <input type="text" placeholder="Pick a unique username" value={regUsername} onChange={e => setRegUsername(e.target.value)} required />
+                                </div>
+                            </div>
+                            <div className="auth-form-group">
+                                <label>Set Password</label>
+                                <div className="auth-input-wrapper">
+                                    <Lock size={18} className="auth-input-icon" />
+                                    <input type={showRegPassword ? 'text' : 'password'} placeholder="Create a strong password" value={regPassword} onChange={e => setRegPassword(e.target.value)} required />
+                                    <button type="button" className="auth-eye-btn" onClick={() => setShowRegPassword(!showRegPassword)}>
+                                        {showRegPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                                    </button>
+                                </div>
+                            </div>
+                            <button type="submit" className="auth-submit-btn" disabled={authLoading}>
+                                {authLoading ? <Loader2 className="animate-spin" size={20} /> : 'Create Account'}
+                            </button>
+                        </form>
+                        <div className="auth-switch">
+                            <span>Already have access?</span>
+                            <a href="#" onClick={(e) => { e.preventDefault(); setAuthMode('login'); setAuthError(null); }}>Sign in</a>
+                        </div>
                     </div>
-                    {authError && (
-                        <div style={{ background: '#fee2e2', color: '#991b1b', padding: '0.75rem', borderRadius: '0.5rem', marginBottom: '1.5rem', fontSize: '0.875rem' }}>
-                            {authError}
-                        </div>
-                    )}
-                    <form onSubmit={(e) => handleRegister(e, regUsername, regPassword)}>
-                        <div className="form-group">
-                            <label>Choose Username</label>
-                            <input type="text" value={regUsername} onChange={e => setRegUsername(e.target.value)} required />
-                        </div>
-                        <div className="form-group" style={{ marginBottom: '1.5rem' }}>
-                            <label>Set Password</label>
-                            <input type="password" value={regPassword} onChange={e => setRegPassword(e.target.value)} required />
-                        </div>
-                        <button type="submit" className="btn btn-primary" style={{ width: '100%', justifyContent: 'center' }} disabled={authLoading}>
-                            {authLoading ? <Loader2 className="animate-spin" size={20} /> : 'Register Account'}
-                        </button>
-                    </form>
-                    <div style={{ marginTop: '1.5rem', textAlign: 'center', fontSize: '0.875rem' }}>
-                        <span style={{ color: 'var(--text-muted)' }}>Already have access? </span>
-                        <a href="#" onClick={() => { setAuthMode('login'); setAuthError(null); }} style={{ color: 'var(--primary)', fontWeight: 600 }}>Sign in</a>
-                    </div>
-                </div>
+                </motion.div>
             </div>
         );
     };
@@ -521,6 +907,9 @@ const App = () => {
             </div>
             <div className={`nav-item ${activeTab === 'activity' ? 'active' : ''}`} onClick={() => setActiveTab('activity')}>
                 <Activity size={20} /> Activity Feed
+            </div>
+            <div className={`nav-item ${activeTab === 'network' ? 'active' : ''}`} onClick={() => setActiveTab('network')}>
+                <Network size={20} /> Network Graph
             </div>
             <div className={`nav-item ${activeTab === 'upload' ? 'active' : ''}`} onClick={() => setActiveTab('upload')}>
                 <Upload size={20} /> Upload Data
@@ -920,6 +1309,9 @@ const App = () => {
                         <div className={`settings-tab ${activeSettingsTab === 'general' ? 'active' : ''}`} onClick={() => setActiveSettingsTab('general')}>General</div>
                         <div className={`settings-tab ${activeSettingsTab === 'security' ? 'active' : ''}`} onClick={() => setActiveSettingsTab('security')}>Security</div>
                         <div className={`settings-tab ${activeSettingsTab === 'data' ? 'active' : ''}`} onClick={() => setActiveSettingsTab('data')}>Data controls</div>
+                        {currentUser?.role === 'admin' && (
+                            <div className={`settings-tab ${activeSettingsTab === 'admin' ? 'active' : ''}`} onClick={() => setActiveSettingsTab('admin')} style={{ color: '#ef4444' }}>Admin System</div>
+                        )}
                     </div>
                     <div className="settings-main">
                         <div className="modal-header">
@@ -971,6 +1363,17 @@ const App = () => {
                                     </div>
                                 </div>
                             )}
+                            {activeSettingsTab === 'admin' && currentUser?.role === 'admin' && (
+                                <div className="settings-section" style={{ padding: '0 1.5rem 1.5rem' }}>
+                                    <div className="setting-row">
+                                        <div>
+                                            <span style={{ color: '#ef4444', fontWeight: 600 }}>Clear Master Dataset</span>
+                                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>DANGER: This will delete all uploaded CSV data and reset the visualization state. This action cannot be undone.</div>
+                                        </div>
+                                        <button className="btn btn-danger" onClick={handleResetData}>Purge Data</button>
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     </div>
                 </div>
@@ -1018,14 +1421,25 @@ const App = () => {
         <div className="page-header" onClick={() => setShowUserMenu(false)}>
             <h1 className="page-title">{title}</h1>
             <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', position: 'relative' }}>
-                <Bell size={20} color="var(--text-muted)" />
+                <div style={{ position: 'relative', cursor: 'pointer' }} onClick={() => { setAlertCount(0); toast.info("Alerts marked as read"); }}>
+                    <Bell size={20} color="var(--text-muted)" />
+                    {alertCount > 0 && (
+                        <div style={{
+                            position: 'absolute', top: -5, right: -5, background: '#ef4444', color: 'white',
+                            fontSize: '0.65rem', fontWeight: 700, width: 16, height: 16, borderRadius: '50%',
+                            display: 'flex', alignItems: 'center', justifyContent: 'center'
+                        }}>
+                            {alertCount > 9 ? '9+' : alertCount}
+                        </div>
+                    )}
+                </div>
                 <div
                     onClick={(e) => { e.stopPropagation(); setShowUserMenu(!showUserMenu); }}
                     style={{
                         display: 'flex',
                         alignItems: 'center',
                         gap: '0.5rem',
-                        background: 'white',
+                        background: 'var(--surface)',
                         padding: '0.5rem 1rem',
                         borderRadius: '0.5rem',
                         border: '1px solid var(--border)',
@@ -1045,23 +1459,67 @@ const App = () => {
     const Overview = () => (
         <div>
             <div className="dashboard-grid">
-                <div className="kpi-card">
-                    <div className="kpi-label">Total Cases Analyzed</div>
-                    <div className="kpi-value">{stats?.total_cases?.toLocaleString()}</div>
+                {/* Total Cases Analyzed — Indigo */}
+                <div className="kpi-card" style={{
+                    borderLeft: '4px solid #6366f1',
+                    background: 'linear-gradient(135deg, rgba(99,102,241,0.12) 0%, var(--surface) 60%)',
+                    boxShadow: '0 0 0 1px rgba(99,102,241,0.2), 0 4px 20px rgba(99,102,241,0.1)'
+                }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
+                        <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#6366f1', boxShadow: '0 0 8px #6366f1' }} />
+                        <div className="kpi-label" style={{ margin: 0 }}>Total Cases Analyzed</div>
+                    </div>
+                    <div className="kpi-value" style={{ color: '#818cf8', textShadow: '0 0 20px rgba(129,140,248,0.5)' }}>
+                        {stats?.total_cases?.toLocaleString()}
+                    </div>
                 </div>
-                <div className="kpi-card">
-                    <div className="kpi-label">High-Risk Detections</div>
-                    <div className="kpi-value" style={{ color: 'var(--error)' }}>{stats?.high_risk_detections}</div>
+
+                {/* High-Risk Detections — Red */}
+                <div className="kpi-card" style={{
+                    borderLeft: '4px solid #ef4444',
+                    background: 'linear-gradient(135deg, rgba(239,68,68,0.12) 0%, var(--surface) 60%)',
+                    boxShadow: '0 0 0 1px rgba(239,68,68,0.2), 0 4px 20px rgba(239,68,68,0.1)'
+                }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
+                        <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#ef4444', boxShadow: '0 0 8px #ef4444' }} />
+                        <div className="kpi-label" style={{ margin: 0 }}>High-Risk Detections</div>
+                    </div>
+                    <div className="kpi-value" style={{ color: '#f87171', textShadow: '0 0 20px rgba(248,113,113,0.5)' }}>
+                        {stats?.high_risk_detections}
+                    </div>
                 </div>
-                <div className="kpi-card">
-                    <div className="kpi-label">Model Accuracy</div>
-                    <div className="kpi-value" style={{ color: 'var(--success)' }}>{stats?.model_accuracy}%</div>
+
+                {/* Model Accuracy — Emerald */}
+                <div className="kpi-card" style={{
+                    borderLeft: '4px solid #10b981',
+                    background: 'linear-gradient(135deg, rgba(16,185,129,0.12) 0%, var(--surface) 60%)',
+                    boxShadow: '0 0 0 1px rgba(16,185,129,0.2), 0 4px 20px rgba(16,185,129,0.1)'
+                }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
+                        <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#10b981', boxShadow: '0 0 8px #10b981' }} />
+                        <div className="kpi-label" style={{ margin: 0 }}>Model Accuracy</div>
+                    </div>
+                    <div className="kpi-value" style={{ color: '#34d399', textShadow: '0 0 20px rgba(52,211,153,0.5)' }}>
+                        {stats?.model_accuracy}%
+                    </div>
                 </div>
-                <div className="kpi-card">
-                    <div className="kpi-label">Potential Revenue Recovery</div>
-                    <div className="kpi-value">${(stats?.potential_recovery / 1000000)?.toFixed(1)}M</div>
+
+                {/* Potential Revenue Recovery — Amber */}
+                <div className="kpi-card" style={{
+                    borderLeft: '4px solid #f59e0b',
+                    background: 'linear-gradient(135deg, rgba(245,158,11,0.12) 0%, var(--surface) 60%)',
+                    boxShadow: '0 0 0 1px rgba(245,158,11,0.2), 0 4px 20px rgba(245,158,11,0.1)'
+                }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
+                        <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#f59e0b', boxShadow: '0 0 8px #f59e0b' }} />
+                        <div className="kpi-label" style={{ margin: 0 }}>Potential Revenue Recovery</div>
+                    </div>
+                    <div className="kpi-value" style={{ color: '#fbbf24', textShadow: '0 0 20px rgba(251,191,36,0.5)' }}>
+                        ${(stats?.potential_recovery / 1000000)?.toFixed(1)}M
+                    </div>
                 </div>
             </div>
+
 
             <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '1.5rem' }}>
                 <div className="card">
@@ -1069,16 +1527,46 @@ const App = () => {
                     <div style={{ height: 300 }}>
                         <ResponsiveContainer width="100%" height="100%">
                             <AreaChart data={[
-                                { month: 'Jan', value: 45 }, { month: 'Feb', value: 52 }, { month: 'Mar', value: 48 },
-                                { month: 'Apr', value: 70 }, { month: 'May', value: 61 }, { month: 'Jun', value: 84 }
+                                { month: 'Jan', detections: 45, flagged: 12 },
+                                { month: 'Feb', detections: 52, flagged: 18 },
+                                { month: 'Mar', detections: 48, flagged: 15 },
+                                { month: 'Apr', detections: 70, flagged: 28 },
+                                { month: 'May', detections: 61, flagged: 22 },
+                                { month: 'Jun', detections: 84, flagged: 35 }
                             ]}>
-                                <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                                <XAxis dataKey="month" />
-                                <YAxis />
-                                <Tooltip />
-                                <Area type="monotone" dataKey="value" stroke="var(--primary)" fill="var(--primary)" fillOpacity={0.1} />
+                                <defs>
+                                    <linearGradient id="gradCyan" x1="0" y1="0" x2="0" y2="1">
+                                        <stop offset="0%" stopColor="#06b6d4" stopOpacity={0.4} />
+                                        <stop offset="100%" stopColor="#06b6d4" stopOpacity={0.02} />
+                                    </linearGradient>
+                                    <linearGradient id="gradPink" x1="0" y1="0" x2="0" y2="1">
+                                        <stop offset="0%" stopColor="#f43f5e" stopOpacity={0.35} />
+                                        <stop offset="100%" stopColor="#f43f5e" stopOpacity={0.02} />
+                                    </linearGradient>
+                                </defs>
+                                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148,163,184,0.15)" />
+                                <XAxis dataKey="month" tick={{ fill: '#94a3b8', fontSize: '0.8rem' }} axisLine={{ stroke: 'rgba(148,163,184,0.2)' }} tickLine={false} />
+                                <YAxis tick={{ fill: '#94a3b8', fontSize: '0.8rem' }} axisLine={false} tickLine={false} />
+                                <Tooltip
+                                    contentStyle={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '0.5rem', boxShadow: '0 4px 20px rgba(0,0,0,0.4)' }}
+                                    labelStyle={{ color: '#e2e8f0', fontWeight: 700 }}
+                                    itemStyle={{ color: '#94a3b8' }}
+                                />
+                                <Area type="monotone" dataKey="detections" name="Total Detections" stroke="#22d3ee" strokeWidth={2.5} fill="url(#gradCyan)" dot={{ fill: '#22d3ee', stroke: '#0e7490', strokeWidth: 2, r: 4 }} activeDot={{ r: 6, stroke: '#22d3ee', strokeWidth: 2, fill: '#fff' }} />
+                                <Area type="monotone" dataKey="flagged" name="High-Risk Flagged" stroke="#fb7185" strokeWidth={2} fill="url(#gradPink)" dot={{ fill: '#fb7185', stroke: '#be123c', strokeWidth: 2, r: 3 }} activeDot={{ r: 5, stroke: '#fb7185', strokeWidth: 2, fill: '#fff' }} />
                             </AreaChart>
                         </ResponsiveContainer>
+                    </div>
+                    {/* Legend */}
+                    <div style={{ display: 'flex', gap: '1.5rem', marginTop: '0.75rem', justifyContent: 'center' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.75rem' }}>
+                            <div style={{ width: 12, height: 3, borderRadius: 2, background: '#22d3ee' }} />
+                            <span style={{ color: '#22d3ee', fontWeight: 600 }}>Total Detections</span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.75rem' }}>
+                            <div style={{ width: 12, height: 3, borderRadius: 2, background: '#fb7185' }} />
+                            <span style={{ color: '#fb7185', fontWeight: 600 }}>High-Risk Flagged</span>
+                        </div>
                     </div>
                 </div>
                 <div className="card">
@@ -1088,12 +1576,24 @@ const App = () => {
                             <PieChart>
                                 <Pie data={stats?.risk_distribution} innerRadius={60} outerRadius={80} paddingAngle={5} dataKey="value">
                                     {stats?.risk_distribution?.map((entry, index) => (
-                                        <Cell key={`cell-${index}`} fill={entry.color} />
+                                        <Cell key={`cell-${index}`} fill={entry.color} stroke="none" />
                                     ))}
                                 </Pie>
-                                <Tooltip />
+                                <Tooltip
+                                    contentStyle={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '0.5rem' }}
+                                    itemStyle={{ color: '#e2e8f0' }}
+                                />
                             </PieChart>
                         </ResponsiveContainer>
+                    </div>
+                    {/* Pie legend */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', justifyContent: 'center', marginTop: '0.5rem' }}>
+                        {stats?.risk_distribution?.map((entry, i) => (
+                            <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.7rem' }}>
+                                <div style={{ width: 10, height: 10, borderRadius: '50%', background: entry.color, boxShadow: `0 0 6px ${entry.color}` }} />
+                                <span style={{ color: entry.color, fontWeight: 600 }}>{entry.name}: {entry.value}</span>
+                            </div>
+                        ))}
                     </div>
                 </div>
             </div>
@@ -1210,22 +1710,57 @@ const App = () => {
                 </div>
             </div>
 
-            {explanation && (
-                <div style={{ marginBottom: '2rem' }}>
-                    <h3 style={{ fontSize: '1rem', fontWeight: 600, marginBottom: '1rem' }}>Explainable AI (Feature Importance)</h3>
-                    <div style={{ height: 200 }}>
-                        <ResponsiveContainer width="100%" height="100%">
-                            <BarChart layout="vertical" data={explanation.features.map((f, i) => ({ name: f, value: Math.abs(explanation.importance[i]) }))}>
-                                <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-                                <XAxis type="number" />
-                                <YAxis dataKey="name" type="category" width={100} style={{ fontSize: '0.75rem' }} />
-                                <Tooltip />
-                                <Bar dataKey="value" fill="var(--accent)" radius={[0, 4, 4, 0]} />
-                            </BarChart>
-                        </ResponsiveContainer>
+            {explanation && (() => {
+                const FEAT_COLORS = ['#6366f1','#f59e0b','#10b981','#ef4444','#3b82f6','#ec4899','#14b8a6'];
+                const chartData = explanation.features.map((f, i) => ({
+                    name: f,
+                    value: Math.abs(explanation.importance[i]),
+                    color: FEAT_COLORS[i % FEAT_COLORS.length]
+                }));
+                const XAITooltip = ({ active, payload }) => {
+                    if (!active || !payload?.length) return null;
+                    const d = payload[0].payload;
+                    return (
+                        <div style={{
+                            background: '#1e293b', border: `2px solid ${d.color}`,
+                            borderRadius: '0.5rem', padding: '0.5rem 0.9rem',
+                            boxShadow: `0 4px 15px ${d.color}44`
+                        }}>
+                            <div style={{ color: d.color, fontWeight: 700, fontSize: '0.8rem', marginBottom: '0.15rem' }}>{d.name}</div>
+                            <div style={{ color: 'white', fontSize: '0.85rem' }}>Importance: <strong>{d.value.toFixed(4)}</strong></div>
+                        </div>
+                    );
+                };
+                return (
+                    <div style={{ marginBottom: '2rem' }}>
+                        <h3 style={{ fontSize: '1rem', fontWeight: 600, marginBottom: '0.75rem' }}>Explainable AI (Feature Importance)</h3>
+                        {/* Color legend */}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                            {chartData.map((d, i) => (
+                                <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.7rem', fontWeight: 600 }}>
+                                    <div style={{ width: 10, height: 10, borderRadius: '2px', background: d.color, flexShrink: 0 }} />
+                                    <span style={{ color: d.color }}>{d.name}</span>
+                                </div>
+                            ))}
+                        </div>
+                        <div style={{ height: 220 }}>
+                            <ResponsiveContainer width="100%" height="100%">
+                                <BarChart layout="vertical" data={chartData} margin={{ left: 10, right: 20 }}>
+                                    <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#e2e8f0" />
+                                    <XAxis type="number" tick={{ fontSize: '0.7rem', fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                                    <YAxis dataKey="name" type="category" width={130} tick={{ fontSize: '0.7rem', fill: '#64748b', fontWeight: 600 }} axisLine={false} tickLine={false} />
+                                    <Tooltip content={<XAITooltip />} cursor={{ fill: 'rgba(99,102,241,0.06)' }} />
+                                    <Bar dataKey="value" radius={[0, 6, 6, 0]}>
+                                        {chartData.map((entry, index) => (
+                                            <Cell key={`cell-${index}`} fill={entry.color} />
+                                        ))}
+                                    </Bar>
+                                </BarChart>
+                            </ResponsiveContainer>
+                        </div>
                     </div>
-                </div>
-            )}
+                );
+            })()}
 
             <h3 style={{ fontSize: '1rem', fontWeight: 600, marginBottom: '1rem' }}>System Recommendation</h3>
             <div style={{ padding: '1rem', background: prediction.ensemble_score > 60 ? '#fee2e2' : '#f1f5f9', borderRadius: '0.5rem', color: prediction.ensemble_score > 60 ? '#991b1b' : 'var(--text)', borderLeft: `4px solid ${prediction.ensemble_score > 60 ? '#ef4444' : '#3b82f6'}` }}>
@@ -1236,14 +1771,72 @@ const App = () => {
         </div>
     );
 
+    const NetworkAnalysis = () => (
+        <div className="card" style={{ height: '75vh', display: 'flex', flexDirection: 'column' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                <div>
+                    <h2 className="card-title" style={{ marginBottom: '0.25rem' }}>Entity Link Analysis</h2>
+                    <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem' }}>Visualizing relationships and shared evasion behavioral patterns.</p>
+                </div>
+                <div style={{ display: 'flex', gap: '1rem', fontSize: '0.75rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <div style={{ width: 12, height: 12, borderRadius: '50%', background: '#ff4d4f' }}></div> Critical Risk
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <div style={{ width: 12, height: 12, borderRadius: '50%', background: '#faad14' }}></div> High Risk
+                    </div>
+                </div>
+            </div>
+            
+            <div style={{ flex: 1, border: '1px solid var(--border)', borderRadius: '0.5rem', overflow: 'hidden', background: '#0f172a' }}>
+                {networkData.nodes.length > 0 ? (
+                    <ForceGraph2D
+                        graphData={networkData}
+                        nodeLabel="name"
+                        nodeColor={node => {
+                            if (node.group === 4.0) return '#ff4d4f'; // Critical
+                            if (node.group === 3.0) return '#faad14'; // High
+                            if (node.group === 2.0) return '#1890ff'; // Medium
+                            return '#52c41a'; // Low
+                        }}
+                        nodeRelSize={6}
+                        linkColor={() => 'rgba(255,255,255,0.2)'}
+                        linkWidth={link => link.type === 'strong' ? 3 : link.type === 'medium' ? 1.5 : 0.5}
+                        linkDirectionalParticles={2}
+                        linkDirectionalParticleSpeed={d => d.type === 'strong' ? 0.01 : 0.005}
+                        d3VelocityDecay={0.3}
+                        backgroundColor="#0f172a"
+                        onNodeClick={node => {
+                            toast.info(`Selected ${node.name} (Risk Score: ${node.risk_score.toFixed(1)}%)`);
+                        }}
+                    />
+                ) : (
+                    <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', color: '#64748b' }}>
+                        No network data available. Upload entities to begin link analysis.
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+
     const UploadPage = () => (
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 500px) 1fr', gap: '2rem' }}>
             <div className="card">
                 <h2 className="card-title">Manual Data Entry</h2>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '1.5rem' }}>
-                    <div className="form-group">
-                        <label>Company Name</label>
-                        <input name="company_name" value={formData.company_name} onChange={handleInputChange} type="text" placeholder="e.g. Acme Corp" />
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                        <div className="form-group">
+                            <label>Company Name</label>
+                            <input name="company_name" value={formData.company_name} onChange={handleInputChange} type="text" placeholder="e.g. Acme Corp" />
+                        </div>
+                        <div className="form-group">
+                            <label>Tax Jurisdiction</label>
+                            <select value={selectedJurisdiction} onChange={e => setSelectedJurisdiction(e.target.value)} style={{ width: '100%', padding: '0.625rem 0.875rem', borderRadius: '0.5rem', border: '1px solid var(--border)', background: 'white' }}>
+                                {jurisdictions.map(j => (
+                                    <option key={j.code} value={j.code}>{j.flag} {j.name}</option>
+                                ))}
+                            </select>
+                        </div>
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
                         <div className="form-group">
@@ -1389,7 +1982,7 @@ const App = () => {
                             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{act.time}</span>
                         </div>
                         <div style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-                            {act.type} event logged successfully.
+                            {act.type} logged by <strong>{act.user || 'System'}</strong>.
                         </div>
                     </div>
                     <ChevronRight size={20} color="var(--border)" />
@@ -1415,8 +2008,112 @@ const App = () => {
     }
 
     if (!authToken) {
-        return authMode === 'login' ? <LoginPage /> : <RegisterPage />;
+        return authMode === 'login' ? LoginPage() : RegisterPage();
     }
+
+    // ========== AI CHATBOT COPILOT ==========
+    const [chatOpen, setChatOpen] = useState(false);
+    const [chatMessages, setChatMessages] = useState([
+        { role: 'bot', text: "👋 I'm your **Tax Guard AI Copilot**! Ask me anything about your tax data — entity risks, summaries, comparisons, and more." }
+    ]);
+    const [chatInput, setChatInput] = useState('');
+    const [chatLoading, setChatLoading] = useState(false);
+    const chatEndRef = React.useRef(null);
+
+    const sendChatMessage = async () => {
+        if (!chatInput.trim() || chatLoading) return;
+        const userMsg = chatInput.trim();
+        setChatInput('');
+        setChatMessages(prev => [...prev, { role: 'user', text: userMsg }]);
+        setChatLoading(true);
+        try {
+            const res = await axios.post(`${API_BASE}/chat`, { message: userMsg });
+            setChatMessages(prev => [...prev, { role: 'bot', text: res.data.response }]);
+        } catch (err) {
+            setChatMessages(prev => [...prev, { role: 'bot', text: '❌ Sorry, something went wrong. Please try again.' }]);
+        } finally {
+            setChatLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        if (chatEndRef.current) chatEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }, [chatMessages, chatLoading]);
+
+    const formatChatText = (text) => {
+        // Simple markdown: **bold**, *italic*, \n for line breaks, • for bullets
+        return text.split('\n').map((line, i) => {
+            const formatted = line
+                .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+                .replace(/\*(.+?)\*/g, '<em>$1</em>');
+            return <div key={i} dangerouslySetInnerHTML={{ __html: formatted }} style={{ marginBottom: line === '' ? '0.5rem' : '0.15rem' }} />;
+        });
+    };
+
+    const chatSuggestions = ['Dashboard summary', 'Show riskiest entities', 'What features matter most?'];
+
+    const ChatCopilot = () => (
+        <>
+            {/* Floating Button */}
+            <div className="chat-fab" onClick={() => setChatOpen(!chatOpen)}>
+                {chatOpen ? <X size={24} /> : <MessageCircle size={24} />}
+                {!chatOpen && <span className="chat-fab-badge">AI</span>}
+            </div>
+
+            {/* Chat Panel */}
+            {chatOpen && (
+                <div className="chat-panel">
+                    <div className="chat-header">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            <Bot size={20} />
+                            <span style={{ fontWeight: 700 }}>Tax Analyst Copilot</span>
+                        </div>
+                        <span className="chat-status-dot">● Online</span>
+                    </div>
+                    <div className="chat-messages">
+                        {chatMessages.map((msg, idx) => (
+                            <div key={idx} className={`chat-msg ${msg.role}`}>
+                                {msg.role === 'bot' && <div className="chat-msg-avatar"><Bot size={14} /></div>}
+                                <div className="chat-msg-bubble">
+                                    {formatChatText(msg.text)}
+                                </div>
+                            </div>
+                        ))}
+                        {chatLoading && (
+                            <div className="chat-msg bot">
+                                <div className="chat-msg-avatar"><Bot size={14} /></div>
+                                <div className="chat-msg-bubble chat-typing">
+                                    <span></span><span></span><span></span>
+                                </div>
+                            </div>
+                        )}
+                        <div ref={chatEndRef} />
+                    </div>
+                    {chatMessages.length <= 1 && (
+                        <div className="chat-suggestions">
+                            {chatSuggestions.map((s, i) => (
+                                <button key={i} className="chat-chip" onClick={() => { setChatInput(s); }}>
+                                    {s}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                    <div className="chat-input-bar">
+                        <input
+                            type="text"
+                            placeholder="Ask about your tax data..."
+                            value={chatInput}
+                            onChange={e => setChatInput(e.target.value)}
+                            onKeyDown={e => e.key === 'Enter' && sendChatMessage()}
+                        />
+                        <button onClick={sendChatMessage} disabled={chatLoading || !chatInput.trim()}>
+                            <Send size={18} />
+                        </button>
+                    </div>
+                </div>
+            )}
+        </>
+    );
 
     return (
         <div className="app-container">
@@ -1434,8 +2131,10 @@ const App = () => {
                         {activeTab === 'analytics' && Analytics()}
                         {activeTab === 'investigations' && Investigations()}
                         {activeTab === 'activity' && ActivityFeed()}
+                        {activeTab === 'network' && NetworkAnalysis()}
                         {activeTab === 'upload' && UploadPage()}
                         {ReportModal()}
+                        {ContactITDeptModal()}
                         {UpgradePage()}
                         {PaymentModal()}
                         {PersonalizationModal()}
@@ -1444,6 +2143,7 @@ const App = () => {
                     </>
                 )}
             </div>
+            {ChatCopilot()}
         </div>
     );
 };
